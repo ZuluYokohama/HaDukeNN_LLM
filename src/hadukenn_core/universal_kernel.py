@@ -1,4 +1,4 @@
-"""C0 Universal Kernel core operators ``op_01`` through ``op_20`` and hardware parity exports."""
+"""C0 Universal Kernel core operators ``op_01`` through ``op_21`` and hardware parity exports."""
 
 from __future__ import annotations
 
@@ -43,6 +43,14 @@ from hadukenn_core.rtx5070_frontier import (
     run_sm120_warp_julia_cpu_ref,
     verify_c0_rtx5070_cpu_parity,
     verify_sm120_warp_julia_cpu_parity,
+)
+from hadukenn_core.value_graph import (
+    OP21_POLICIES,
+    POLICY_ALIASES,
+    op_21,
+    op_21_value_network_graph_alignment_policy_engine,
+    resolve_policy_name,
+    validate_policy_names,
 )
 from sheaf_verify.formal_verifiers import (
     canonical_receipt_sha256,
@@ -1082,22 +1090,17 @@ def op_12_tig_opow_hypergraph_pareto_engine(S: KernelState) -> KernelState:
         for row in pareto_table
     )
     top_speedup = pareto_table[-1]["c0_fast_pareto_mode"]["cpu_speedup_vs_greedy"]
-    # Cut quality is deterministic (seeded) and is a hard invariant.
+    # Cut quality is deterministic (seeded) and is a hard invariant; wall-clock speedups
+    # depend on host load so they are recorded in tig_pareto_frontier / detail telemetry.
     fast_quality_ok = all(row["c0_fast_pareto_mode"]["better_than_baseline_pct"] > 18.0 for row in pareto_table)
+    S.tig_pareto_frontier["top_fast_cpu_speedup_vs_greedy"] = top_speedup
+    S.tig_pareto_frontier["fast_beats_both_speed_and_quality"] = bool(fast_beats_both)
     S.record_check(
         "op_12.tig_opow_pareto_dominance",
         "proven",
         bool(best_gain > 20.0 and fast_quality_ok),
-        f"C0 Deep/Fast modes beat TIG Greedy on cut quality (best +{best_gain:.2f}%, fast > +18% at every scale)",
-    )
-    # Wall-clock speed depends on host load (shared CI vCPUs, WSL2), so it is
-    # recorded as non-fatal empirical telemetry rather than a proven invariant.
-    speed_target = 1.5 if pareto_table[-1]["scale_V_E"] >= 1024 else 0.85
-    S.record_check(
-        "op_12.tig_opow_cpu_speedup",
-        "empirical",
-        bool(top_speedup > speed_target and fast_beats_both),
-        f"C0 Fast Mode CPU speedup vs TIG Greedy {top_speedup}x (target > {speed_target}x)",
+        f"C0 Deep/Fast modes beat TIG Greedy on cut quality (best +{best_gain:.2f}%, "
+        f"fast > +18% at every scale; host speedup {top_speedup}x)",
     )
     return S
 
@@ -2010,7 +2013,11 @@ CORE_OPERATORS_01_20 = (
     op_20,
 )
 
+ALL_OPERATORS = (*CORE_OPERATORS_01_20, op_21)
+UNIVERSAL_KERNEL_PIPELINE = compose(*ALL_OPERATORS)
+
 __all__ = [
+    "ALL_OPERATORS",
     "C0_RTX5070_CUDA_SOURCE",
     "CORE_OPERATORS_01_20",
     "CUDA_RTX5070_KERNEL_SOURCE",
@@ -2024,6 +2031,7 @@ __all__ = [
     "RTX_5070_SPECS",
     "SECOND",
     "SIUnit",
+    "UNIVERSAL_KERNEL_PIPELINE",
     "WATT",
     "build_default_streams",
     "c0_rtx5070_warp_julia_and_tuple_cpu",
@@ -2076,6 +2084,12 @@ __all__ = [
     "op_19_self_evolving_symbolic_morphism_compiler",
     "op_20",
     "op_20_closed_loop_user_value_adaptive_graph_solver",
+    "op_21",
+    "op_21_value_network_graph_alignment_policy_engine",
+    "OP21_POLICIES",
+    "POLICY_ALIASES",
+    "resolve_policy_name",
+    "validate_policy_names",
     "run_c0_rtx5070_cuda_if_available",
     "run_sm120_warp_julia_cpu_ref",
     "verify_c0_rtx5070_cpu_parity",
