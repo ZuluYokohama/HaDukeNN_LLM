@@ -1,8 +1,7 @@
 """Own pass/fail paths for gates the other tests do not fail on their criteria."""
 
-from tests.support import criterion, latest
-
 from sheaf_verify.synthetic import build
+from tests.support import criterion, latest
 
 
 def _rows(tmp_path, name, mutate):

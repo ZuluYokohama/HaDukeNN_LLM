@@ -1,6 +1,5 @@
-from tests.support import criterion, latest
-
 from sheaf_verify.synthetic import build
+from tests.support import criterion, latest
 
 
 def _fail(tmp_path, name, mutate):

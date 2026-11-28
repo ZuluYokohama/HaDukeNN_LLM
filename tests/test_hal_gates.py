@@ -6,13 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from tests.support import criterion, latest
 
 from sheaf_verify.hal import cce_mup_loss_f64, set_probe
 from sheaf_verify.hashing import canonical_bytes
 from sheaf_verify.runner import SequenceClock, run
 from sheaf_verify.store import Store
 from sheaf_verify.synthetic import TEST_KEY
+from tests.support import criterion, latest
 
 ENV = {
     "python": "3.12.11",

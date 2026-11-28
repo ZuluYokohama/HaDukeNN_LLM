@@ -607,3 +607,10 @@ def test_op21_pipeline_policies_and_boundary_guards() -> None:
     with pytest.raises(ValueError):
         compose(op_01, op_02, op_06, op_21)(s_bad_pol)
 
+    # Signed rank correlations preserve negative sign rather than folding to +1.0
+    from hadukenn_core.value_graph import _safe_spearman
+
+    neg_rho = _safe_spearman(np.array([1.0, 2.0, 3.0, 4.0]), np.array([4.0, 3.0, 2.0, 1.0]))
+    assert neg_rho < -0.99
+    assert _safe_spearman(np.array([1.0, 1.0, 1.0]), np.array([1.0, 2.0, 3.0])) == 0.0
+

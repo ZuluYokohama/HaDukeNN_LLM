@@ -6,7 +6,6 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
-from tests.support import criterion, latest
 
 from sheaf_verify.anticheat import audit_kernel_source, four_distribution_probe_criteria
 from sheaf_verify.attestation import (
@@ -50,6 +49,7 @@ from sheaf_verify.sheaf_cohomology import (
     grounded_mapping_cone_energy,
 )
 from sheaf_verify.synthetic import TEST_KEY, build
+from tests.support import criterion, latest
 
 
 def test_certified_ball_arithmetic_and_predicates():
@@ -399,10 +399,14 @@ def stack_fn(a, b):
 """
     assert audit_kernel_source(clean_stack).ok is True
 
-    # Aliased/rebound stack introspection must still be rejected
+    # Aliased, unimported, parameter-shadowed, or rebound stack introspection must still be rejected
     for bad_stack in (
         "import inspect as np\ndef f(): return np.stack()\n",
         "import numpy as np\nnp = object()\ndef f(): return np.stack()\n",
+        'import sys\ndef f():\n    for np in [sys.modules["inspect"]]:\n        return np.stack()\n',
+        "import numpy as np\ndef f(np): return np.stack()\n",
+        "import numpy as np\ndef f(xs): return [np.stack() for (np,) in xs]\n",
+        "def f(): return np.stack()\n",
         "def f(obj): return obj.stack()\n",
     ):
         assert audit_kernel_source(bad_stack).ok is False, bad_stack

@@ -137,7 +137,7 @@ def _betti_1(edges: set[tuple[int, int]], n: int) -> int:
 
 def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
     rho = spearmanr(a, b)[0]
-    return 0.0 if not np.isfinite(rho) else abs(float(rho))
+    return 0.0 if not np.isfinite(rho) else float(rho)
 
 
 def _gini_split_gain(feature: np.ndarray, labels: np.ndarray, root: float) -> float:
