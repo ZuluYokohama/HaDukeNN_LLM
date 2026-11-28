@@ -1037,7 +1037,12 @@ def test_t3_p08_f10_siunit_and_tick_verifier_feed_f13_op01_to_op04() -> None:
         _resolve_op("op_04_events_and_interval_matrix", "op_04"),
     ]
     s = compose_fn(*ops)(_build_kernel_state(n_steps=64, m_streams=4, seed=308))
-    t_sync = np.asarray(s.synchronized_streams["t"], dtype=float).tolist()
+    if "t" in s.synchronized_streams:
+        raw_t = s.synchronized_streams["t"]
+    else:
+        primary_key = s.need.get("primary_stream", next(iter(s.synchronized_streams)))
+        raw_t = s.synchronized_streams[primary_key]["t"]
+    t_sync = np.asarray(raw_t, dtype=float).tolist()
     sig = inspect.signature(tick_fn)
     if len(sig.parameters) == 1:
         assert _verdict_passed(tick_fn(t_sync)) is True

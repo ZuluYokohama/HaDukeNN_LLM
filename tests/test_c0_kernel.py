@@ -38,7 +38,11 @@ from hadukenn_core.rtx5070_frontier import (
     verify_c0_rtx5070_cpu_parity,
 )
 from hadukenn_core.universal_kernel import (
+    ALL_OPERATORS,
     CORE_OPERATORS_01_20,
+    OP21_POLICIES,
+    POLICY_ALIASES,
+    UNIVERSAL_KERNEL_PIPELINE,
     op_01,
     op_02,
     op_03,
@@ -59,6 +63,9 @@ from hadukenn_core.universal_kernel import (
     op_18,
     op_19,
     op_20,
+    op_21,
+    resolve_policy_name,
+    validate_policy_names,
 )
 from sheaf_verify import formal_verifiers as fv
 from sheaf_verify.hashing import SheafError
@@ -546,3 +553,64 @@ def test_sm120_cpu_parity_edge_cases_and_optional_nvcc_fallback(monkeypatch: pyt
     q_res, p5_res, backend = run_c0_rtx5070_cuda_if_available(c_in, 0.25)
     assert backend == "cpu_parity"
     assert q_res.shape == (8, 4) and p5_res.shape == (8,)
+
+
+def test_op21_pipeline_policies_and_boundary_guards() -> None:
+    assert len(ALL_OPERATORS) == 21
+    assert ALL_OPERATORS[-1] is op_21
+    assert len(OP21_POLICIES) == 7
+    resolved = [resolve_policy_name(f"pi_{i}") for i in range(7)]
+    assert len(set(resolved)) == 7
+    assert resolved[0] == POLICY_ALIASES["pi_0_baseline"]
+    assert validate_policy_names(["pi_1", "pi_6", "pi_1"]) == (
+        POLICY_ALIASES["pi_1"],
+        POLICY_ALIASES["pi_6"],
+    )
+    with pytest.raises(ValueError):
+        resolve_policy_name("pi_99")
+
+    raw_streams, clock_rel, need = build_default_streams(n_steps=128)
+    s_full = KernelState(raw_streams, clock_rel, need, mode={"pareto_scales": [256, 512]})
+    UNIVERSAL_KERNEL_PIPELINE(s_full)
+    vga = s_full.value_graph_policy_alignment
+    pol = vga["adaptive_policies_executed"]
+    assert vga["value_representational_network_graph_G_V"]["vertices_N"] == 128
+    assert pol["pi_5_covered_node_count"] == 128
+    assert vga["policy_aligned_relationship_graph_metrics"]["centered_kernel_graph_alignment_cka"] > (
+        vga["unaligned_open_loop_graph_metrics"]["centered_kernel_graph_alignment_cka"]
+    )
+
+    # Non-divisible N=17 keeps all 17 nodes across pi_5 chunks.
+    raw17, clk17, need17 = build_default_streams(n_steps=17)
+    s17 = KernelState(raw17, clk17, need17, mode={"check_properties": False})
+    compose(op_01, op_02, op_03, op_04, op_05, op_06, op_21)(s17)
+    pol17 = s17.value_graph_policy_alignment["adaptive_policies_executed"]
+    assert pol17["pi_5_covered_node_count"] == 17
+    assert sum(pol17["pi_5_chunk_sizes"]) == 17
+
+    # N < 5, NaN/Inf, and unknown policy names are rejected.
+    s_small = KernelState({}, {}, {"objective_series": np.ones(4)}, mode={"check_properties": False})
+    s_small.sheaf_projection = {"std_mat": np.ones((4, 4))}
+    with pytest.raises(ValueError):
+        op_21(s_small)
+
+    bad_mat = np.ones((16, 4))
+    bad_mat[2, 1] = float("nan")
+    s_nan = KernelState({}, {}, {"objective_series": np.ones(16)}, mode={"check_properties": False})
+    s_nan.sheaf_projection = {"std_mat": bad_mat}
+    with pytest.raises(ValueError):
+        op_21(s_nan)
+
+    raw24, clk24, need24 = build_default_streams(n_steps=24)
+    need24["policies"] = ["pi_99"]
+    s_bad_pol = KernelState(raw24, clk24, need24, mode={"check_properties": False, "policies": ["pi_99"]})
+    with pytest.raises(ValueError):
+        compose(op_01, op_02, op_06, op_21)(s_bad_pol)
+
+    # Signed rank correlations preserve negative sign rather than folding to +1.0
+    from hadukenn_core.value_graph import _safe_spearman
+
+    neg_rho = _safe_spearman(np.array([1.0, 2.0, 3.0, 4.0]), np.array([4.0, 3.0, 2.0, 1.0]))
+    assert neg_rho < -0.99
+    assert _safe_spearman(np.array([1.0, 1.0, 1.0]), np.array([1.0, 2.0, 3.0])) == 0.0
+

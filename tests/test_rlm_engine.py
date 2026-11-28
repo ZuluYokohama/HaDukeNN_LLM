@@ -122,6 +122,9 @@ def test_sandboxed_repl_context_metadata_root_prompt_and_safe_stdlib():
         "(x for x in range(2)).gi_frame",
         '"{0.__class__}".format(())',
         'tmpl = "{0._hidden}"; tmpl.format(())',
+        'fmt = "{" + "0." + "_" + "_class_" + "_}"; fmt.format(())',
+        'fmt = "{" + "0." + "_" + "_class_" + "_}"; fmt.format_map({})',
+        "import operator\noperator.attrgetter('__class__')(())",
         "__builtins__",
     ],
 )

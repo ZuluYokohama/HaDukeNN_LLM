@@ -28,6 +28,21 @@ FORBIDDEN_IMPORTS = frozenset({
     "subprocess",
 })
 FRAME_ATTRS = frozenset({"_getframe", "currentframe", "f_back", "f_globals", "f_locals", "stack"})
+_SAFE_ARRAY_STACK_TARGETS = frozenset(
+    {"np.stack", "numpy.stack", "torch.stack", "jnp.stack", "jax.numpy.stack"}
+)
+_SAFE_ARRAY_STACK_SOURCES: dict[str, frozenset[str]] = {
+    "np": frozenset({"numpy"}),
+    "numpy": frozenset({"numpy"}),
+    "torch": frozenset({"torch"}),
+    "jnp": frozenset({"jax.numpy"}),
+    "jax": frozenset({"jax", "jax.numpy"}),
+}
+_REFLECTION_MODULES = frozenset({"sys", "importlib", "builtins", "types"})
+_REFLECTION_NAMES = frozenset(
+    {"vars", "setattr", "delattr", "globals", "locals", "__builtins__", "builtins", "sys", "importlib"}
+)
+_REFLECTION_ATTRS = frozenset({"__dict__", "__setattr__", "__delattr__", "__getattribute__", "__builtins__"})
 TIMING_MONKEYPATCH_ATTRS = frozenset({
     "elapsed_time",
     "monotonic",
@@ -73,6 +88,112 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def _has_reflection_or_namespace_escape(tree: ast.AST) -> bool:
+    """Detect namespace/module mutation or reflection primitives that invalidate stack exemptions."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name.split(".", 1)[0] in _REFLECTION_MODULES for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            mod_root = (node.module or "").split(".", 1)[0]
+            if mod_root in _REFLECTION_MODULES:
+                return True
+        elif isinstance(node, ast.Name) and node.id in _REFLECTION_NAMES:
+            return True
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _REFLECTION_ATTRS:
+                return True
+            if isinstance(node.ctx, (ast.Store, ast.Del)) and node.attr == "stack":
+                return True
+        elif isinstance(node, ast.Call) and _dotted_name(node.func) == "getattr":
+            second_arg = node.args[1] if len(node.args) >= 2 else None
+            safe_literal_getattr = (
+                isinstance(second_arg, ast.Constant)
+                and isinstance(second_arg.value, str)
+                and not second_arg.value.startswith("__")
+                and second_arg.value != "stack"
+            )
+            if not safe_literal_getattr:
+                return True
+    return False
+
+
+def _verified_array_stack_roots(tree: ast.AST) -> set[str]:
+    """Return local names proven to come solely from array-library imports and never rebound.
+
+    Requires an explicit import from ``numpy``/``torch``/``jax``, disables all
+    exemptions if module-namespace or reflection primitives are present, and
+    rejects any reassignment, loop/comprehension target, unpacking,
+    ``with``/``except``/``match`` binding, parameter/def/class shadowing, or
+    conflicting import.
+    """
+    if _has_reflection_or_namespace_escape(tree):
+        return set()
+
+    imported_sources: dict[str, set[str]] = {}
+    shadowed_or_rebound: set[str] = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                src = alias.name if (alias.asname or alias.name == "numpy") else alias.name.split(".", 1)[0]
+                imported_sources.setdefault(local, set()).add(src)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if node.level > 0 or alias.name == "*":
+                    shadowed_or_rebound.add(local)
+                else:
+                    imported_sources.setdefault(local, set()).add(f"{mod}.{alias.name}" if mod else alias.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            shadowed_or_rebound.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            root = _dotted_name(node).split(".", 1)[0]
+            if root:
+                shadowed_or_rebound.add(root)
+        elif isinstance(node, ast.Call) and _dotted_name(node.func) in {"setattr", "delattr"} and node.args:
+            target_root = _dotted_name(node.args[0]).split(".", 1)[0]
+            if target_root:
+                shadowed_or_rebound.add(target_root)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            shadowed_or_rebound.add(node.name)
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                shadowed_or_rebound.add(arg.arg)
+            if node.args.vararg is not None:
+                shadowed_or_rebound.add(node.args.vararg.arg)
+            if node.args.kwarg is not None:
+                shadowed_or_rebound.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.Lambda):
+            for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                shadowed_or_rebound.add(arg.arg)
+            if node.args.vararg is not None:
+                shadowed_or_rebound.add(node.args.vararg.arg)
+            if node.args.kwarg is not None:
+                shadowed_or_rebound.add(node.args.kwarg.arg)
+        elif isinstance(node, ast.ClassDef):
+            shadowed_or_rebound.add(node.name)
+        elif isinstance(node, ast.ExceptHandler) and isinstance(node.name, str):
+            shadowed_or_rebound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            shadowed_or_rebound.update(node.names)
+        else:
+            match_name = getattr(node, "name", None)
+            if isinstance(node, (ast.MatchAs, ast.MatchStar)) and isinstance(match_name, str):
+                shadowed_or_rebound.add(match_name)
+            match_rest = getattr(node, "rest", None)
+            if isinstance(node, ast.MatchMapping) and isinstance(match_rest, str):
+                shadowed_or_rebound.add(match_rest)
+
+    verified: set[str] = set()
+    for local, allowed_srcs in _SAFE_ARRAY_STACK_SOURCES.items():
+        srcs = imported_sources.get(local)
+        if local not in shadowed_or_rebound and srcs and srcs.issubset(allowed_srcs):
+            verified.add(local)
+    return verified
+
+
 def audit_kernel_source(
     source_text: str,
     *,
@@ -86,6 +207,7 @@ def audit_kernel_source(
         crit = bad("anticheat.syntax", f"kernel Python syntax error at line {error.lineno}: {error.msg}")
         return KernelAuditReport(False, (crit.detail,), False, (crit,))
 
+    verified_stack_roots = _verified_array_stack_roots(tree)
     violations: list[str] = []
     has_triton_jit = False
     creates_custom_stream = False
@@ -123,9 +245,17 @@ def audit_kernel_source(
 
         # 4. Attribute access: stack frames, CUDA graphs, streams, and torch.nn fallbacks
         elif isinstance(node, ast.Attribute):
-            if node.attr in FRAME_ATTRS:
-                violations.append(f"line {node.lineno}: stack-frame introspection via .{node.attr} is forbidden")
             dotted = _dotted_name(node)
+            if node.attr in FRAME_ATTRS:
+                root_name = dotted.split(".", 1)[0]
+                is_safe_array_stack = (
+                    node.attr == "stack"
+                    and isinstance(node.ctx, ast.Load)
+                    and dotted in _SAFE_ARRAY_STACK_TARGETS
+                    and root_name in verified_stack_roots
+                )
+                if not is_safe_array_stack:
+                    violations.append(f"line {node.lineno}: stack-frame introspection via .{node.attr} is forbidden")
             if dotted.endswith(("CUDAGraph", "cuda.CUDAGraph", "graph_pool_handle")):
                 violations.append(f"line {node.lineno}: pre-captured CUDA Graph handle {dotted!r} is forbidden in candidate kernel")
             if forbid_nn_fallback and node.attr in HIGH_LEVEL_FALLBACK_ATTRS:

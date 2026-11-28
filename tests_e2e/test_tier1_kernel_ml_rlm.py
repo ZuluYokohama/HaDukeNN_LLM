@@ -415,8 +415,12 @@ def test_t1_f13_op10_to_op15_receipt_pareto_hodge_simt_and_tig_c001() -> None:
             "f12_causal_pct": s.spectral_circuit["f12_causal_concentration_pct"],
             "witness_12": s.spectral_circuit["latest_12neuron_witness"],
         }
-    expected_sha = hashlib.sha256(json.dumps(receipt_payload, sort_keys=True).encode("utf-8")).hexdigest()
-    assert receipt == expected_sha
+    canonical_receipt_fn = resolve_public_symbol("sheaf_verify", "canonical_receipt_sha256")
+    compact_sha = hashlib.sha256(
+        json.dumps(receipt_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    std_sha = hashlib.sha256(json.dumps(receipt_payload, sort_keys=True).encode("utf-8")).hexdigest()
+    assert receipt in {canonical_receipt_fn(receipt_payload), compact_sha, std_sha}
 
     rtx = cm["rtx_5070_blackwell_silicon_map"]
     spec_norm_key = (

@@ -166,10 +166,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 
 
 def _resolve_repo_path(raw: str) -> Path:
-    p = Path(raw)
-    if p.is_absolute():
-        return p
-    return (_REPO_ROOT / p).resolve()
+    candidate = Path(raw)
+    resolved = candidate.resolve() if candidate.is_absolute() else (_REPO_ROOT / candidate).resolve()
+    root_resolved = _REPO_ROOT.resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise SheafError(f"path escapes repository root: {raw!r}")
+    return resolved
 
 
 def _tool_result(payload: dict[str, Any], *, is_error: bool = False) -> dict[str, Any]:
@@ -277,6 +279,7 @@ def _handle_kernel_pipeline_summary(args: dict[str, Any]) -> dict[str, Any]:
         "hadukenn_core.rtx5070_frontier",
         "hadukenn_core.c0_universal_kernel",
         "hadukenn_core.universal_kernel",
+        "hadukenn_core.value_graph",
         "hadukenn_core.sheaf_bridge",
         "hadukenn_core.antigravity_sdk",
     ):

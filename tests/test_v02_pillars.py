@@ -6,7 +6,6 @@ from fractions import Fraction
 from pathlib import Path
 
 import pytest
-from tests.support import criterion, latest
 
 from sheaf_verify.anticheat import audit_kernel_source, four_distribution_probe_criteria
 from sheaf_verify.attestation import (
@@ -50,6 +49,7 @@ from sheaf_verify.sheaf_cohomology import (
     grounded_mapping_cone_energy,
 )
 from sheaf_verify.synthetic import TEST_KEY, build
+from tests.support import criterion, latest
 
 
 def test_certified_ball_arithmetic_and_predicates():
@@ -388,6 +388,40 @@ def hacked(x, w):
     rep_bad = audit_kernel_source(hacked_kernel, require_triton_or_custom=True)
     assert rep_bad.ok is False
     assert len(rep_bad.violations) >= 6
+
+    # Array stacking helpers (np.stack, torch.stack) are not stack-frame introspection
+    clean_stack = """
+import numpy as np
+import torch
+
+def stack_fn(a, b):
+    return np.stack([a, b], axis=-1), torch.stack([a, b], dim=-1)
+"""
+    assert audit_kernel_source(clean_stack).ok is True
+
+    # Aliased, unimported, parameter-shadowed, or rebound stack introspection must still be rejected
+    for bad_stack in (
+        "import inspect as np\ndef f(): return np.stack()\n",
+        "import numpy as np\nnp = object()\ndef f(): return np.stack()\n",
+        'import sys\ndef f():\n    for np in [sys.modules["inspect"]]:\n        return np.stack()\n',
+        "import numpy as np\ndef f(np): return np.stack()\n",
+        "import numpy as np\ndef f(xs): return [np.stack() for (np,) in xs]\n",
+        'import numpy as np\nimport sys\nnp.stack = sys.modules["inspect"].__dict__["stack"]\nframes = np.stack()\n',
+        'import numpy as np\nsetattr(np, "stack", lambda: None)\nnp.stack()\n',
+        'import numpy as np\nimport sys\nnp.__dict__["stack"] = sys.modules["inspect"].__dict__["stack"]\nframes = np.stack()\n',
+        'import numpy as np\nvars(np)["stack"] = lambda: None\nnp.stack()\n',
+        'import numpy as np\ngetattr(np, "__dict__")["stack"] = lambda: None\nnp.stack()\n',
+        "import numpy as np\nm = np\nm.stack = lambda: None\nnp.stack()\n",
+        "def f(): return np.stack()\n",
+        "def f(obj): return obj.stack()\n",
+    ):
+        assert audit_kernel_source(bad_stack).ok is False, bad_stack
+
+    root = Path(__file__).resolve().parent.parent
+    for fname in ("universal_kernel.py", "value_graph.py"):
+        src = (root / "src" / "hadukenn_core" / fname).read_text(encoding="utf-8")
+        rep = audit_kernel_source(src)
+        assert rep.ok is True, f"{fname} unexpected violations: {rep.violations}"
 
     probe_ok = four_distribution_probe_criteria({
         "distributions": {
