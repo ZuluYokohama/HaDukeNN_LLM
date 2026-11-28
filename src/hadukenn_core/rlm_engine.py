@@ -52,7 +52,6 @@ ALLOWED_REPL_MODULES: frozenset[str] = frozenset(
         "itertools",
         "json",
         "math",
-        "operator",
         "re",
         "statistics",
         "string",
@@ -103,6 +102,7 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset(
         "ag_await",
         "ag_code",
         "ag_frame",
+        "attrgetter",
         "cr_await",
         "cr_code",
         "cr_frame",
@@ -111,6 +111,8 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset(
         "f_code",
         "f_globals",
         "f_locals",
+        "format",
+        "format_map",
         "func_closure",
         "func_code",
         "func_defaults",
@@ -121,6 +123,7 @@ _FORBIDDEN_ATTRS: frozenset[str] = frozenset(
         "im_class",
         "im_func",
         "im_self",
+        "methodcaller",
         "mro",
     }
 )

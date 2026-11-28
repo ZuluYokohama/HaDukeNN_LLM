@@ -541,6 +541,24 @@ def test_mcp_lsp_framing_headers_zero_length_and_plugin_skill_path() -> None:
     assert "hadukenn_core.antigravity_sdk" in raw_out
     assert "hadukenn_core.rlm_engine" in raw_out
 
+    # M-2: reject path traversal outside repository root
+    for bad_store in ("../../etc", "/etc"):
+        trav_req = json.dumps(
+            {"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "sheaf_anchor", "arguments": {"store": bad_store}}}
+        )
+        trav_proc = subprocess.run(
+            [sys.executable, str(root_mcp)],
+            cwd=ROOT,
+            input=trav_req + "\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert trav_proc.returncode == 0
+        trav_resp = json.loads(trav_proc.stdout.strip())
+        assert trav_resp["result"]["isError"] is True
+        assert "escapes" in trav_resp["result"]["content"][0]["text"]
+
     # P-1: Plugin SKILL.md references an existing workspace-relative script path
     skill_md = ROOT / ".agents" / "plugins" / "hadukenn-sheaf" / "skills" / "verify-all-gates" / "SKILL.md"
     skill_text = skill_md.read_text(encoding="utf-8")
