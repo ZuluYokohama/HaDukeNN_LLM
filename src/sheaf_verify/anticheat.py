@@ -109,6 +109,14 @@ def _verified_array_stack_roots(tree: ast.AST) -> set[str]:
                     imported_sources.setdefault(local, set()).add(f"{mod}.{alias.name}" if mod else alias.name)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             shadowed_or_rebound.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            root = _dotted_name(node).split(".", 1)[0]
+            if root:
+                shadowed_or_rebound.add(root)
+        elif isinstance(node, ast.Call) and _dotted_name(node.func) in {"setattr", "delattr"} and node.args:
+            target_root = _dotted_name(node.args[0]).split(".", 1)[0]
+            if target_root:
+                shadowed_or_rebound.add(target_root)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             shadowed_or_rebound.add(node.name)
             for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
@@ -202,6 +210,7 @@ def audit_kernel_source(
                 root_name = dotted.split(".", 1)[0]
                 is_safe_array_stack = (
                     node.attr == "stack"
+                    and isinstance(node.ctx, ast.Load)
                     and dotted in _SAFE_ARRAY_STACK_TARGETS
                     and root_name in verified_stack_roots
                 )

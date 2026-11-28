@@ -406,6 +406,8 @@ def stack_fn(a, b):
         'import sys\ndef f():\n    for np in [sys.modules["inspect"]]:\n        return np.stack()\n',
         "import numpy as np\ndef f(np): return np.stack()\n",
         "import numpy as np\ndef f(xs): return [np.stack() for (np,) in xs]\n",
+        'import numpy as np\nimport sys\nnp.stack = sys.modules["inspect"].__dict__["stack"]\nframes = np.stack()\n',
+        'import numpy as np\nsetattr(np, "stack", lambda: None)\nnp.stack()\n',
         "def f(): return np.stack()\n",
         "def f(obj): return obj.stack()\n",
     ):
