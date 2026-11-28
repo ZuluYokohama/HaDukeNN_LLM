@@ -220,3 +220,37 @@ def test_selftest_does_not_shadow_real_pytest_when_installed(tmp_path: Path):
     assert out["is_shim"] is False
     assert out["failed"] == 0, out["failures"]
     assert out["passed"] == 10
+
+
+def test_selftest_isolates_tests_support_from_shadowing_package(tmp_path: Path):
+    shadow_root = tmp_path / "shadow_pkg"
+    (shadow_root / "tests").mkdir(parents=True)
+    (shadow_root / "tests" / "__init__.py").write_text("", encoding="utf-8")
+
+    target_repo = _write_mini_repo(tmp_path / "target_repo")
+    (target_repo / "tests" / "support.py").write_text("CANARY = 'target-repo-support'\n", encoding="utf-8")
+    (target_repo / "tests" / "test_use_support.py").write_text(
+        "from tests.support import CANARY\n\ndef test_canary():\n    assert CANARY == 'target-repo-support'\n",
+        encoding="utf-8",
+    )
+
+    script = (
+        "import json, sys; "
+        f"sys.path.insert(0, {str(shadow_root)!r}); "
+        "import tests; "  # pre-populate sys.modules['tests'] with the shadowing package
+        f"sys.path.append({str(ROOT / 'src')!r}); "
+        "import sheaf_verify.selftest as st; "
+        f"res = st._run_pytest_suite_stdlib(__import__('pathlib').Path({str(target_repo)!r})); "
+        "print(json.dumps({'passed': res[0], 'failed': res[1], 'failures': res[2]}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-S", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["failed"] == 0, out["failures"]
+    assert out["passed"] == 11

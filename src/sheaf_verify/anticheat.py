@@ -28,6 +28,10 @@ FORBIDDEN_IMPORTS = frozenset({
     "subprocess",
 })
 FRAME_ATTRS = frozenset({"_getframe", "currentframe", "f_back", "f_globals", "f_locals", "stack"})
+_SAFE_ARRAY_STACK_TARGETS = frozenset(
+    {"np.stack", "numpy.stack", "torch.stack", "jnp.stack", "jax.numpy.stack"}
+)
+_SAFE_ARRAY_MODULES = frozenset({"numpy", "torch", "jax"})
 TIMING_MONKEYPATCH_ATTRS = frozenset({
     "elapsed_time",
     "monotonic",
@@ -73,6 +77,38 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def _tainted_stack_roots(tree: ast.AST) -> set[str]:
+    """Identify local names bound to non-array modules or rebound expressions.
+
+    Prevents ``import inspect as np; np.stack()`` or ``np = inspect; np.stack()``
+    from bypassing the ``.stack`` introspection check via the safe-array allowlist.
+    """
+    tainted: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                root = alias.name.split(".", 1)[0]
+                if root not in _SAFE_ARRAY_MODULES:
+                    tainted.add(local)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            root = mod.split(".", 1)[0]
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if root not in _SAFE_ARRAY_MODULES or node.level > 0:
+                    tainted.add(local)
+        elif isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    tainted.add(tgt.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            tainted.add(node.target.id)
+        elif isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+            tainted.add(node.target.id)
+    return tainted
+
+
 def audit_kernel_source(
     source_text: str,
     *,
@@ -86,6 +122,7 @@ def audit_kernel_source(
         crit = bad("anticheat.syntax", f"kernel Python syntax error at line {error.lineno}: {error.msg}")
         return KernelAuditReport(False, (crit.detail,), False, (crit,))
 
+    tainted_roots = _tainted_stack_roots(tree)
     violations: list[str] = []
     has_triton_jit = False
     creates_custom_stream = False
@@ -123,9 +160,16 @@ def audit_kernel_source(
 
         # 4. Attribute access: stack frames, CUDA graphs, streams, and torch.nn fallbacks
         elif isinstance(node, ast.Attribute):
-            if node.attr in FRAME_ATTRS:
-                violations.append(f"line {node.lineno}: stack-frame introspection via .{node.attr} is forbidden")
             dotted = _dotted_name(node)
+            if node.attr in FRAME_ATTRS:
+                root_name = dotted.split(".", 1)[0]
+                is_safe_array_stack = (
+                    node.attr == "stack"
+                    and dotted in _SAFE_ARRAY_STACK_TARGETS
+                    and root_name not in tainted_roots
+                )
+                if not is_safe_array_stack:
+                    violations.append(f"line {node.lineno}: stack-frame introspection via .{node.attr} is forbidden")
             if dotted.endswith(("CUDAGraph", "cuda.CUDAGraph", "graph_pool_handle")):
                 violations.append(f"line {node.lineno}: pre-captured CUDA Graph handle {dotted!r} is forbidden in candidate kernel")
             if forbid_nn_fallback and node.attr in HIGH_LEVEL_FALLBACK_ATTRS:

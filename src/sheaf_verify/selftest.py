@@ -520,11 +520,28 @@ def _mark_top_level_defs(tree: ast.Module, covered: set[int]) -> None:
 def _run_pytest_suite_stdlib(repo_root: Path) -> tuple[int, int, list[str], float, dict[str, str], list[dict]]:
     """Run all tests/test_*.py with gate_trace and statement coverage on src/sheaf_verify."""
     _install_pytest_shim()
+    root_resolved = repo_root.resolve()
     src_dir = (repo_root / "src").resolve()
     tests_dir = (repo_root / "tests").resolve()
-    for entry in (str(repo_root.resolve()), str(src_dir), str(tests_dir)):
-        if entry not in sys.path:
-            sys.path.insert(0, entry)
+    priority_entries = [str(root_resolved), str(src_dir), str(tests_dir)]
+    prev_sys_path = list(sys.path)
+    sys.path[:] = priority_entries + [p for p in prev_sys_path if p not in priority_entries]
+
+    # Isolate the target repository's `tests` package from any unrelated `tests`
+    # package installed earlier on site-packages / editable paths.
+    saved_tests_modules = {
+        name: mod for name, mod in sys.modules.items() if name == "tests" or name.startswith("tests.")
+    }
+    for name in list(saved_tests_modules):
+        sys.modules.pop(name, None)
+    tests_pkg = types.ModuleType("tests")
+    tests_pkg.__path__ = [str(tests_dir)]
+    tests_pkg.__package__ = "tests"
+    init_file = tests_dir / "__init__.py"
+    if init_file.is_file():
+        tests_pkg.__file__ = str(init_file)
+    sys.modules["tests"] = tests_pkg
+    importlib.invalidate_caches()
 
     sheaf_dir = (src_dir / "sheaf_verify").resolve()
     tracked_files: dict[str, set[int]] = {}
@@ -545,13 +562,21 @@ def _run_pytest_suite_stdlib(repo_root: Path) -> tuple[int, int, list[str], floa
                 except OSError:
                     pass
 
-    def tracer(frame, event, arg):
+    def line_tracer(frame, event, arg):
         del arg
         if event == "line":
-            fname = frame.f_code.co_filename
-            if fname in covered_lines:
-                covered_lines[fname].add(frame.f_lineno)
-        return tracer
+            covered_lines[frame.f_code.co_filename].add(frame.f_lineno)
+        return line_tracer
+
+    def tracer(frame, event, arg):
+        # Global trace hook: attach the per-line tracer only to frames whose code
+        # lives in a tracked src/sheaf_verify file. Returning None for every other
+        # frame (numpy-heavy hadukenn_core tests, stdlib, site-packages) avoids a
+        # Python callback per executed line there; coverage results are identical.
+        del event, arg
+        if frame.f_code.co_filename in covered_lines:
+            return line_tracer
+        return None
 
     accumulated_events: list[dict] = []
     passed = 0
@@ -643,6 +668,10 @@ def _run_pytest_suite_stdlib(repo_root: Path) -> tuple[int, int, list[str], floa
                             accumulated_events.extend(gate_trace.events())
     finally:
         sys.settrace(prev_trace)
+        for name in [n for n in list(sys.modules) if n == "tests" or n.startswith("tests.")]:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_tests_modules)
+        sys.path[:] = prev_sys_path
 
     events = accumulated_events
     total_exec = 0
