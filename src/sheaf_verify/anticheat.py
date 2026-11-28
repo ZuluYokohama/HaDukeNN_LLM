@@ -38,6 +38,11 @@ _SAFE_ARRAY_STACK_SOURCES: dict[str, frozenset[str]] = {
     "jnp": frozenset({"jax.numpy"}),
     "jax": frozenset({"jax", "jax.numpy"}),
 }
+_REFLECTION_MODULES = frozenset({"sys", "importlib", "builtins", "types"})
+_REFLECTION_NAMES = frozenset(
+    {"vars", "setattr", "delattr", "globals", "locals", "__builtins__", "builtins", "sys", "importlib"}
+)
+_REFLECTION_ATTRS = frozenset({"__dict__", "__setattr__", "__delattr__", "__getattribute__", "__builtins__"})
 TIMING_MONKEYPATCH_ATTRS = frozenset({
     "elapsed_time",
     "monotonic",
@@ -83,13 +88,48 @@ def _dotted_name(node: ast.AST) -> str:
     return ""
 
 
+def _has_reflection_or_namespace_escape(tree: ast.AST) -> bool:
+    """Detect namespace/module mutation or reflection primitives that invalidate stack exemptions."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name.split(".", 1)[0] in _REFLECTION_MODULES for alias in node.names):
+                return True
+        elif isinstance(node, ast.ImportFrom):
+            mod_root = (node.module or "").split(".", 1)[0]
+            if mod_root in _REFLECTION_MODULES:
+                return True
+        elif isinstance(node, ast.Name) and node.id in _REFLECTION_NAMES:
+            return True
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _REFLECTION_ATTRS:
+                return True
+            if isinstance(node.ctx, (ast.Store, ast.Del)) and node.attr == "stack":
+                return True
+        elif isinstance(node, ast.Call) and _dotted_name(node.func) == "getattr":
+            second_arg = node.args[1] if len(node.args) >= 2 else None
+            safe_literal_getattr = (
+                isinstance(second_arg, ast.Constant)
+                and isinstance(second_arg.value, str)
+                and not second_arg.value.startswith("__")
+                and second_arg.value != "stack"
+            )
+            if not safe_literal_getattr:
+                return True
+    return False
+
+
 def _verified_array_stack_roots(tree: ast.AST) -> set[str]:
     """Return local names proven to come solely from array-library imports and never rebound.
 
-    Requires an explicit import from ``numpy``/``torch``/``jax`` AND rejects any
-    reassignment, loop/comprehension target, unpacking, ``with``/``except`` binding,
-    ``match`` binding, parameter/def/class shadowing, or conflicting import.
+    Requires an explicit import from ``numpy``/``torch``/``jax``, disables all
+    exemptions if module-namespace or reflection primitives are present, and
+    rejects any reassignment, loop/comprehension target, unpacking,
+    ``with``/``except``/``match`` binding, parameter/def/class shadowing, or
+    conflicting import.
     """
+    if _has_reflection_or_namespace_escape(tree):
+        return set()
+
     imported_sources: dict[str, set[str]] = {}
     shadowed_or_rebound: set[str] = set()
 
